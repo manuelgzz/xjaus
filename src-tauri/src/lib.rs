@@ -21,6 +21,8 @@ mod auth_gate;
 mod catalog;
 mod console_presence;
 mod instance_guard;
+#[cfg(target_os = "android")]
+mod android_paths;
 #[cfg(all(test, not(windows)))]
 mod logout_barrier;
 #[cfg_attr(windows, path = "profile_windows.rs")]
@@ -1377,14 +1379,23 @@ async fn stop_owned_stream(state: &AppState, attempt_id: &str) -> Result<(), Str
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(not(target_os = "android"))]
     let _instance_guard = instance_guard::acquire().unwrap_or_else(|error| {
         eprintln!("XJAUS: {error}");
         std::process::exit(1);
     });
-    tauri::Builder::default()
-        .manage(AppState::new())
+    let result = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
+            #[cfg(target_os = "android")]
+            {
+                android_paths::initialize(app.path().app_data_dir()?)?;
+                let guard = instance_guard::acquire_at(android_paths::root()?)
+                    .map_err(std::io::Error::other)?;
+                app.manage(guard);
+                eprintln!("XJAUS: Android private storage initialized");
+            }
+            app.manage(AppState::new());
             #[cfg(target_os = "linux")]
             {
                 use tauri::Manager;
@@ -1439,8 +1450,13 @@ pub fn run() {
             stream_keepalive,
             stop_stream
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .run(tauri::generate_context!());
+    #[cfg(not(target_os = "android"))]
+    result.expect("error while running tauri application");
+    #[cfg(target_os = "android")]
+    if let Err(error) = result {
+        eprintln!("XJAUS: Android startup failed: {error}");
+    }
 }
 
 #[cfg(test)]

@@ -3,17 +3,22 @@ use std::fs::{File, OpenOptions};
 #[cfg(unix)]
 use std::{fs, path::PathBuf};
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "android")))]
 pub fn acquire() -> Result<File, String> {
+    let home = PathBuf::from(std::env::var_os("HOME").ok_or("HOME unavailable")?);
+    acquire_at(&home)
+}
+
+#[cfg(unix)]
+pub fn acquire_at(home: &std::path::Path) -> Result<File, String> {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
     unsafe extern "C" {
         fn geteuid() -> u32;
     }
-    let home = PathBuf::from(std::env::var_os("HOME").ok_or("HOME unavailable")?);
     if !home.is_absolute() {
         return Err("HOME must be absolute".into());
     }
-    let home_meta = fs::symlink_metadata(&home).map_err(|_| "Cannot inspect HOME")?;
+    let home_meta = fs::symlink_metadata(home).map_err(|_| "Cannot inspect HOME")?;
     let uid = unsafe { geteuid() };
     if !home_meta.is_dir() || home_meta.uid() != uid {
         return Err("Unsafe HOME".into());
@@ -89,7 +94,7 @@ pub fn acquire() -> Result<File, String> {
     Ok(file)
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, unix, not(target_os = "android")))]
 mod tests {
     use super::*;
     use std::{

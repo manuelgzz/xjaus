@@ -31,12 +31,17 @@ impl Settings {
     }
 }
 pub fn root() -> Result<PathBuf, String> {
+    #[cfg(target_os = "android")]
+    return Ok(crate::android_paths::root()?.join("config"));
+    #[cfg(not(target_os = "android"))]
+    {
     let xdg = std::env::var_os("XDG_CONFIG_HOME");
     let home = std::env::var_os("HOME");
     config_root(
         xdg.as_deref().map(Path::new),
         home.as_deref().map(Path::new),
     )
+    }
 }
 fn config_root(xdg: Option<&Path>, home: Option<&Path>) -> Result<PathBuf, String> {
     if let Some(x) = xdg.filter(|p| p.is_absolute()) {
@@ -50,6 +55,9 @@ fn config_root(xdg: Option<&Path>, home: Option<&Path>) -> Result<PathBuf, Strin
 fn directory(root: &Path) -> Result<(), String> {
     fs::create_dir_all(root).map_err(|_| "No se pudo crear ajustes")?;
     let m = fs::symlink_metadata(root).map_err(|_| "Ajustes no disponibles")?;
+    #[cfg(target_os = "android")]
+    let owner = fs::metadata(crate::android_paths::root()?).map_err(|_| "Android storage unavailable")?.uid();
+    #[cfg(not(target_os = "android"))]
     let owner = fs::metadata(std::env::var_os("HOME").ok_or("HOME unavailable")?)
         .map_err(|_| "HOME unavailable")?
         .uid();

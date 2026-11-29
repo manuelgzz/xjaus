@@ -133,6 +133,12 @@ impl ProfileCache {
         }
     }
     pub fn production() -> Self {
+        #[cfg(target_os = "android")]
+        return match crate::android_paths::root() {
+            Ok(root) => Self::persistent(CachePolicy::default(), root.join("profile-cache")),
+            Err(_) => Self::new(CachePolicy::default()),
+        };
+        #[cfg(not(target_os = "android"))]
         match std::env::var_os("HOME") {
             Some(home) => Self::persistent(
                 CachePolicy::default(),
@@ -148,6 +154,9 @@ impl ProfileCache {
         if let Some(root) = &self.root {
             fs::create_dir_all(root).map_err(|_| "Profile cache unavailable")?;
             let meta = fs::symlink_metadata(root).map_err(|_| "Profile cache unavailable")?;
+            #[cfg(target_os = "android")]
+            let owner = fs::metadata(crate::android_paths::root()?).map_err(|_| "Android storage unavailable")?.uid();
+            #[cfg(not(target_os = "android"))]
             let owner = fs::metadata(std::env::var_os("HOME").ok_or("HOME unavailable")?)
                 .map_err(|_| "HOME unavailable")?
                 .uid();

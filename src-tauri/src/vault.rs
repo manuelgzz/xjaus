@@ -219,6 +219,11 @@ tauri_only! {
 
 production_or_tauri! {
     pub fn delete_persistent() -> Result<(), String> {
+        // Android sessions are memory-only (save/load above never persist tokens).
+        // Desktop Secret Service is not available on Android.
+        #[cfg(target_os = "android")]
+        return Ok(());
+        #[cfg(not(target_os = "android"))]
         delete_from(&KeyringStore, legacy_path(std::env::var_os("HOME"), false))
     }
 }

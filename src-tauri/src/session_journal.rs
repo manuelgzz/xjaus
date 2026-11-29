@@ -38,12 +38,20 @@ impl Entry {
     }
 }
 pub fn root() -> Result<PathBuf, String> {
-    let home = std::env::var_os("HOME").ok_or("Journal HOME unavailable")?;
-    Ok(PathBuf::from(home).join(".local/state/xjaus/owned-cloud-sessions"))
+    #[cfg(target_os = "android")]
+    return Ok(crate::android_paths::root()?.join("owned-cloud-sessions"));
+    #[cfg(not(target_os = "android"))]
+    {
+        let home = std::env::var_os("HOME").ok_or("Journal HOME unavailable")?;
+        Ok(PathBuf::from(home).join(".local/state/xjaus/owned-cloud-sessions"))
+    }
 }
 fn private_dir(root: &Path) -> Result<(), String> {
     fs::create_dir_all(root).map_err(|_| "Cannot create XJAUS journal")?;
     let meta = fs::symlink_metadata(root).map_err(|_| "Cannot inspect journal")?;
+    #[cfg(target_os = "android")]
+    let home = fs::metadata(crate::android_paths::root()?).map_err(|_| "Android storage unavailable")?;
+    #[cfg(not(target_os = "android"))]
     let home = fs::metadata(std::env::var_os("HOME").ok_or("HOME unavailable")?)
         .map_err(|_| "Cannot inspect HOME")?;
     if !meta.is_dir() || meta.uid() != home.uid() {
