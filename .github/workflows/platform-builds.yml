@@ -63,13 +63,14 @@ jobs:
           targets: x86_64-pc-windows-gnu
       - name: Install Windows cross-build tools
         run: |
+          sudo dpkg --add-architecture i386
           sudo apt-get update
-          sudo apt-get install -y mingw-w64 wine
+          sudo apt-get install -y mingw-w64 wine wine32:i386 xvfb
       - run: npm ci
       - name: Build Windows installers
         env:
           WINEPREFIX: ${{ runner.temp }}/xjaus-wine
-        run: npm run build:win
+        run: xvfb-run -a npm run build:win
       - uses: actions/upload-artifact@v4
         with:
           name: xjaus-windows-x64-installers
