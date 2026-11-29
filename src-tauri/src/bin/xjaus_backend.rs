@@ -151,7 +151,7 @@ impl CleanupTracker {
     /// attempts stay journal-locked and are retained for a later user retry.
     async fn retry_before_new_start(&self) -> Result<(), String> {
         if self.pending.load(Ordering::SeqCst) != 0 {
-            return Err("SessionCleanupPending".into());
+            return Err("SessionCleanupUncertain".into());
         }
         if self.uncertain.load(Ordering::SeqCst) {
             return Err("SessionCleanupUncertain".into());
