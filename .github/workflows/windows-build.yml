@@ -1,0 +1,57 @@
+name: Windows x64 installers
+
+on:
+  push:
+    branches:
+      - codex/xjaus-stability-android-mobile-ui
+    paths:
+      - "src/**"
+      - "src-tauri/src/**"
+      - "backend-windows/**"
+      - "electron/**"
+      - "resources/**"
+      - "scripts/build-windows.cjs"
+      - "index.html"
+      - "package.json"
+      - "package-lock.json"
+      - "docs/windows-build.md"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: xjaus-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Windows x64 installers
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+      - name: Install Windows cross-build tools
+        run: |
+          sudo dpkg --add-architecture i386
+          sudo apt-get update
+          sudo apt-get install -y mingw-w64 wine wine32:i386 xvfb
+      - run: npm ci
+      - name: Build Windows installers
+        env:
+          WINEPREFIX: ${{ runner.temp }}/xjaus-wine
+        run: xvfb-run -a npm run build:win
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xjaus-windows-x64-installers
+          path: |
+            release/win/*.exe
+            release/win/*.msi
+          if-no-files-found: error
+          retention-days: 7
