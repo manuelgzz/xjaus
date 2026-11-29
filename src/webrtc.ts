@@ -268,6 +268,8 @@ export class XboxWebRtcController {
   readonly peer: RTCPeerConnection;
   readonly channels: XboxChannelSet;
   private playback?: GamePlayback;
+  private videoTrack?: MediaStreamTrack;
+  private videoTrackEnded?: () => void;
   readonly gamepad: XboxGamepadInput;
   private readonly cleanupChannels: () => void;
   private readonly diagnosticListeners: (() => void)[] = [];
@@ -332,13 +334,33 @@ export class XboxWebRtcController {
   attachVideoElement(video: HTMLVideoElement): void {
     this.playback?.close();
     this.playback = new GamePlayback(video, typeof window === "undefined" ? new EventTarget() : window, this.options?.audioGain ?? 1);
-    this.peer.ontrack = ({ track }) => this.playback?.addTrack(track);
+    this.peer.ontrack = ({ track }) => {
+      if (track.kind === "video") {
+        if (this.videoTrack && this.videoTrackEnded) {
+          this.videoTrack.removeEventListener("ended", this.videoTrackEnded);
+        }
+        this.videoTrack = track;
+        const ended = () => {
+          // A media track can end while ICE and the data channels still look
+          // connected. Route that failure through the normal session cleanup.
+          if (!this.closed && this.videoTrack === track) this.onRemoteEnd?.();
+        };
+        this.videoTrackEnded = ended;
+        track.addEventListener("ended", ended, { once: true });
+      }
+      this.playback?.addTrack(track);
+    };
   }
 
   close(): void {
     if (this.closed) return;
     this.closed = true;
     this.diagnosticListeners.splice(0).forEach(remove => remove());
+    if (this.videoTrack && this.videoTrackEnded) {
+      this.videoTrack.removeEventListener("ended", this.videoTrackEnded);
+    }
+    this.videoTrack = undefined;
+    this.videoTrackEnded = undefined;
     this.cleanupChannels();
     this.gamepad.stop();
     this.playback?.close();
