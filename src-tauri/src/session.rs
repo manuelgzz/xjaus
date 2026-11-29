@@ -742,7 +742,7 @@ impl SessionClient {
         let deleting = method == reqwest::Method::DELETE;
         let mut request = self
             .client
-            .request(method, url)
+            .request(method, &url)
             .bearer_auth(self.token.as_str())
             .header("Content-Type", "application/json")
             .header(
@@ -764,6 +764,31 @@ impl SessionClient {
             .map_err(|_| "Xbox streaming request failed".to_owned())?;
         let status = response.status();
         if deleting && status == reqwest::StatusCode::ACCEPTED {
+            // 202 acknowledges asynchronous deletion, not completion. Verify
+            // only the exact owned session; never enumerate other sessions.
+            let state_url = format!("{url}/state");
+            for attempt in 0..3 {
+                if attempt > 0 {
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+                let probe = self.client.get(&state_url)
+                    .bearer_auth(self.token.as_str())
+                    .header("Accept-Language", session_accept_language(&self.profile.locale))
+                    .timeout(Duration::from_millis(500))
+                    .send().await;
+                let Ok(probe) = probe else { continue };
+                match probe.status() {
+                    reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::GONE => return Ok(None),
+                    reqwest::StatusCode::OK => {
+                        if let Ok(value) = probe.json::<Value>().await {
+                            if matches!(value.get("state").and_then(Value::as_str), Some("Stopped" | "Disconnected")) {
+                                return Ok(None);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
             return Err("Xbox streaming DELETE HTTP 202: completion unconfirmed".into());
         }
         if deleting
@@ -1691,6 +1716,42 @@ mod tests {
             );
             drop(next);
             std::fs::remove_dir_all(root).unwrap();
+        });
+    }
+    #[test]
+    fn accepted_delete_checks_exact_session_state_before_releasing_owner() {
+        tauri::async_runtime::block_on(async {
+            use std::io::{Read, Write};
+            for (responses, confirmed) in [
+                (vec![("202 Accepted", ""), ("404 Not Found", "")], true),
+                (vec![("202 Accepted", ""), ("200 OK", r#"{"state":"Stopped"}"#)], true),
+                (vec![("202 Accepted", ""), ("200 OK", r#"{"state":"Connected"}"#),
+                      ("200 OK", r#"{"state":"Connected"}"#), ("200 OK", r#"{"state":"Connected"}"#)], false),
+            ] {
+                let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                let base = format!("http://{}", listener.local_addr().unwrap());
+                let server = std::thread::spawn(move || {
+                    let mut requests = Vec::new();
+                    for (status, body) in responses {
+                        let (mut socket, _) = listener.accept().unwrap();
+                        socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                        let mut buf = [0; 8192];
+                        let count = socket.read(&mut buf).unwrap();
+                        requests.push(String::from_utf8_lossy(&buf[..count]).lines().next().unwrap().to_owned());
+                        write!(socket, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                    }
+                    requests
+                });
+                let mut client = SessionClient::new(Client::new(), "fixture.invalid".into(), "fixture".into(),
+                    SessionKind::Home, DeviceProfile::default());
+                client.test_base_url = Some(base);
+                client.machine.started("owned".into()).unwrap();
+                assert_eq!(client.stop().await.is_ok(), confirmed);
+                assert_eq!(client.snapshot().session_id.is_none(), confirmed);
+                let requests = server.join().unwrap();
+                assert_eq!(requests[0], "DELETE /v5/sessions/home/owned HTTP/1.1");
+                assert!(requests[1..].iter().all(|r| r == "GET /v5/sessions/home/owned/state HTTP/1.1"));
+            }
         });
     }
     #[test]
