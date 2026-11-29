@@ -1,0 +1,117 @@
+name: Cross-platform package builds
+
+on:
+  push:
+    branches:
+      - codex/xjaus-stability-android-mobile-ui
+    paths-ignore:
+      - ".github/workflows/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: xjaus-packages-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Linux x86_64 packages
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build in the pinned Linux packaging container
+        run: |
+          docker build --pull \
+            --build-arg BASE_IMAGE="node:24.22.3-trixie-slim@sha256:af02d57b57719b9657a45199a79264a9437940cd55b3c7b3fc99615654f124a0" \
+            --build-arg RUST_VERSION="1.96.0" \
+            --tag xjaus-linux-builder \
+            --file scripts/linux-builder.Dockerfile scripts
+          docker run --rm \
+            --user "$(id -u):$(id -g)" \
+            --env HOME=/tmp \
+            --env TMPDIR=/tmp \
+            --env CARGO_HOME=/tmp/.cargo \
+            --env RUSTUP_HOME=/opt/rustup \
+            --mount "type=bind,src=$GITHUB_WORKSPACE,dst=/workspace" \
+            --workdir /workspace \
+            xjaus-linux-builder node scripts/build-linux-artifacts.cjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xjaus-linux-x86_64
+          path: |
+            release/linux/*.AppImage
+            release/linux/*.rpm
+            release/linux/*.deb
+          if-no-files-found: error
+          retention-days: 7
+
+  windows:
+    name: Windows x64 installers
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+      - name: Install Windows cross-build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mingw-w64 wine
+      - run: npm ci
+      - name: Build Windows installers
+        env:
+          WINEPREFIX: ${{ runner.temp }}/xjaus-wine
+        run: npm run build:win
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xjaus-windows-x64-installers
+          path: |
+            release/win/*.exe
+            release/win/*.msi
+          if-no-files-found: error
+          retention-days: 7
+
+  android:
+    name: Android arm64 debug APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: |
+            platform-tools
+            platforms;android-35
+            build-tools;35.0.0
+            ndk;28.2.13676358
+            cmake;3.22.1
+      - name: Configure Android NDK
+        run: echo "NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+      - run: npm ci
+      - name: Generate Tauri Android project
+        run: npm run tauri -- android init --ci
+      - name: Build APK
+        run: npm run build:android
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xjaus-android-arm64-debug-apk
+          path: src-tauri/gen/android/app/build/outputs/apk/**/*.apk
+          if-no-files-found: error
+          retention-days: 7
