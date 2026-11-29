@@ -1024,7 +1024,10 @@ get<HTMLButtonElement>('copy-diagnostics').addEventListener('click', async () =>
 });
 get<HTMLButtonElement>("stop-stream").addEventListener("click", () => { void stopGame(); });
 const startupAuthGeneration = authInteractionGeneration;
-void settingsReady.then(() => invoke<Status>("auth_status")).then(status => {
+void settingsReady.then(() => {
+  if (authInteractionGeneration !== startupAuthGeneration || loginFlow?.state.kind !== "idle") return invoke<Status>("auth_status");
+  return invoke<Status>("load_session");
+}).then(status => {
   if (authInteractionGeneration !== startupAuthGeneration || loginFlow?.state.kind !== 'idle') return;
   showAuth(status);
 }).catch(error => {

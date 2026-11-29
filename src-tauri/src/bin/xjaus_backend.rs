@@ -15,6 +15,8 @@ macro_rules! production_or_tauri {
     ($($item:item)*) => { $(#[cfg(not(test))] $item)* };
 }
 
+#[path = "../remembered_session.rs"]
+mod remembered_session;
 #[path = "../account_scope.rs"]
 mod account_scope;
 #[path = "../auth.rs"]
@@ -354,6 +356,7 @@ impl Backend {
         let stream = self.stream.take();
         let guards = std::mem::take(&mut self.logout_guards);
         self.stream_owner = None;
+        let remembered_result = remembered_session::clear();
         drop(_guard);
         if let Some(stream) = stream {
             cleanup_detached_stream_with_guards(stream, guards, &self.cleanup);
@@ -363,7 +366,7 @@ impl Backend {
             Some(scope) => self.profile_cache.clear_scope(&scope),
             None => Ok(()),
         };
-        profile_result.and(delete_result)
+        profile_result.and(delete_result).and(remembered_result)
     }
 
     fn new() -> Self {
@@ -399,7 +402,7 @@ impl Backend {
         json!({"authenticated": primary.tokens.is_some(),
             "account": if primary.tokens.is_some() { "Xbox account" } else { "" },
             "catalogAccountScope": primary.tokens.as_ref().and_then(|t| account_scope::catalog_account_scope(&t.web_token)),
-            "storage": "memory (session only)"})
+            "storage": remembered_session::storage()})
     }
     async fn scoped_dispatch(
         &mut self,
@@ -706,14 +709,14 @@ impl Backend {
                         match tokens {
                             Ok(tokens) => {
                                 let stored = self.auth_gate.commit(epoch, || {
-                                    let stored = vault::login(&tokens, vault_generation);
-                                    stored.as_ref().map_err(|e| e.clone())?;
+                                    vault::login(&tokens, vault_generation)?;
+                                    let stored = remembered_session::save(&tokens);
                                     self.primary.lock().unwrap().tokens = Some(Arc::new(tokens));
                                     self.primary.lock().unwrap().pending = None;
                                     Ok::<_, String>(stored)
                                 })?;
                                 if stored.is_err() {
-                                    return Err("Autenticado, pero no fue posible guardar la sesión; permanece en memoria".into());
+                                    eprintln!("XJAUS: secure session storage unavailable; memory only");
                                 }
                                 Ok(self.status())
                             }
@@ -752,7 +755,34 @@ impl Backend {
                     }
                 }
             }
-            "load_session" => Err("Session restoration is disabled; sign in again".into()),
+            "load_session" => {
+                let epoch = operation_epoch;
+                if self.primary.lock().unwrap().tokens.is_some() { return Ok(self.status()); }
+                let Some(seed) = self.auth_gate.commit(epoch, remembered_session::load)? else {
+                    return Ok(self.status());
+                };
+                let mut changes = self.auth_gate.subscribe();
+                let updated = tokio::select! {
+                    biased;
+                    _ = self.auth_gate.invalidated(&mut changes, epoch) => return Err(auth_gate::INVALIDATED.into()),
+                    result = tokio::time::timeout(Duration::from_secs(60), auth::refresh_bundle(&self.client, &seed)) => {
+                        match result {
+                            Ok(Ok(bundle)) => bundle,
+                            Ok(Err(auth::AuthError::OAuth(code))) if code == "invalid_grant" || code == "interaction_required" => {
+                                self.auth_gate.commit(epoch, remembered_session::clear)?;
+                                return Ok(self.status());
+                            }
+                            _ => return Err("Could not restore Microsoft session; try again when online".into()),
+                        }
+                    }
+                };
+                self.auth_gate.commit(epoch, || {
+                    let _ = remembered_session::save(&updated);
+                    self.primary.lock().unwrap().tokens = Some(Arc::new(updated));
+                    Ok(())
+                })?;
+                Ok(self.status())
+            },
             "persist_session" => {
                 Err("Session persistence is disabled; sessions are memory only".into())
             }
@@ -765,6 +795,7 @@ impl Backend {
                     .map_err(|e| e.to_string())?;
                 self.auth_gate.commit(epoch, || {
                     vault::save_if_generation(&updated, &current, vault_generation)?;
+                    let _ = remembered_session::save(&updated);
                     self.primary.lock().unwrap().tokens = Some(Arc::new(updated));
                     Ok::<_, String>(())
                 })?;
@@ -890,6 +921,7 @@ impl Backend {
                                 .map_err(|e| format!("Refresh de sesión Xbox: {e}"))?;
                             backend.auth_gate.commit(epoch, || {
                                 vault::save_if_generation(&updated, &current, vault_generation)?;
+                    let _ = remembered_session::save(&updated);
                                 backend.primary.lock().unwrap().tokens = Some(Arc::new(updated));
                                 Ok::<_, String>(())
                             })?;
@@ -1119,6 +1151,7 @@ impl Backend {
                             .map_err(|_| "No se pudo renovar la sesión Xbox".to_owned())?;
                         self.auth_gate.commit(epoch, || {
                             vault::save_if_generation(&updated, &current, vault_generation)?;
+                    let _ = remembered_session::save(&updated);
                             self.primary.lock().unwrap().tokens = Some(Arc::new(updated));
                             Ok::<_, String>(())
                         })?;
@@ -1250,6 +1283,7 @@ fn stamp_auth_request(gate: &auth_gate::AuthGate, request: &mut Request) -> Resu
     if matches!(
         request.cmd.as_str(),
         "refresh_session"
+            | "load_session"
             | "persist_session"
             | "xbox_profile"
             | "begin_connection"

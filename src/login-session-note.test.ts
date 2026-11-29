@@ -20,7 +20,7 @@ it('presents the restart sign-in notice accessibly in Spanish and English', () =
   expect(note!.getAttribute('aria-hidden')).not.toBe('true');
   localizeDocument();
   i18n.setPreference('es');
-  expect(note!.textContent).toBe('Debes iniciar sesión de nuevo cada vez que abras XJAUS.');
+  expect(note!.textContent).toBe('XJAUS recuperará tu sesión cuando el almacenamiento seguro esté disponible.');
   i18n.setPreference('en');
-  expect(note!.textContent).toBe('You must sign in again each time you open XJAUS.');
+  expect(note!.textContent).toBe('XJAUS will restore your session when secure storage is available.');
 });

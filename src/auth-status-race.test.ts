@@ -33,7 +33,7 @@ it('does not let a stale startup auth_status hide a completed interactive login'
   const startupStatus = new Promise<{ authenticated: boolean; account: string; storage: string }>(resolve => { resolveStartupStatus = resolve; });
   fixture.invoke.mockImplementation((command: string) => {
     if (command === 'load_settings') return Promise.resolve({ resolution: '1920x1080', bitrate: 15000, codec: 'h264', audio: 'opus' });
-    if (command === 'auth_status') return startupStatus;
+    if (command === 'auth_status' || command === 'load_session') return startupStatus;
     if (command === 'begin_login_window') return Promise.resolve({ user_code: 'SYNTHETIC-CODE', verification_uri: 'https://microsoft.com/devicelogin', expires_in: 60, interval: 1 });
     if (command === 'poll_login') return Promise.resolve({ authenticated: true, account: 'synthetic-account', storage: 'test' });
     if (command === 'cancel_login') return Promise.resolve();

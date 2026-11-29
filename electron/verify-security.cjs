@@ -200,17 +200,17 @@ test('Linux decoder features merge existing values exactly once without deleting
  assert.equal(mergeDecoderFeatures('Existing,VaapiVideoDecoder'), 'Existing,VaapiVideoDecoder,VaapiIgnoreDriverChecks');
 });
 
-test('ephemeral sessions reject saved-session IPC commands in both allowlists', async () => {
+test('session restoration is allowed, arbitrary persistence is not', async () => {
   let bridge; const calls = [];
   runInNewContext(readFileSync(require.resolve('./preload.cjs'), 'utf8'), { require: () => ({ contextBridge: { exposeInMainWorld: (_name, value) => bridge = value }, ipcRenderer: { invoke: (...args) => { calls.push(args); return Promise.resolve(); } } }) });
-  for (const command of ['load_session', 'persist_session']) {
+  for (const command of ['persist_session']) {
     assert.equal(allowedCommand(command), false);
     await assert.rejects(bridge.invoke(command), /no permitido/);
   }
   assert.equal(calls.length, 0);
-  for (const command of ['begin_login_window', 'poll_login', 'cancel_login', 'logout']) {
+  for (const command of ['load_session', 'begin_login_window', 'poll_login', 'cancel_login', 'logout']) {
     assert.equal(allowedCommand(command), true);
     await bridge.invoke(command);
   }
-  assert.deepEqual(calls.map(call => call[1]), ['begin_login_window', 'poll_login', 'cancel_login', 'logout']);
+  assert.deepEqual(calls.map(call => call[1]), ['load_session', 'begin_login_window', 'poll_login', 'cancel_login', 'logout']);
 });

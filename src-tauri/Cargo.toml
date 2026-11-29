@@ -40,6 +40,10 @@ regex = "1"
 zeroize = { version = "1", features = ["derive"] }
 tokio = { version = "1", features = ["time", "sync", "macros"] }
 
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21.1"
+ndk-context = "0.1.1"
+
 [target.'cfg(target_os = "linux")'.dependencies]
 webkit2gtk = "=2.0.2"
 

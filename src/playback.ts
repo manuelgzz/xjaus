@@ -26,7 +26,8 @@ export class GamePlayback {
       for (const old of this.stream.getTracks()) if (old.kind === track.kind) { old.stop?.(); this.stream.removeTrack(old); }
       this.stream.addTrack(track);
     }
-    if(track.kind === 'audio' && !this.context && typeof AudioContext !== 'undefined') {
+    if(track.kind === 'audio' && !this.context && typeof AudioContext !== 'undefined' &&
+      !(typeof window !== 'undefined' && window.xjaus && /Linux/i.test(navigator.userAgent) && this.audioGain === 1)) {
       try {
         this.context = new AudioContext();
         this.source = this.context.createMediaStreamSource(this.stream);

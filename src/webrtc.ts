@@ -270,6 +270,11 @@ export class XboxWebRtcController {
   private playback?: GamePlayback;
   private videoTrack?: MediaStreamTrack;
   private videoTrackEnded?: () => void;
+  private videoWatch?: ReturnType<typeof setInterval>;
+  private videoWatchBusy = false;
+  private videoSample?: {id:string; frames:number; bytes:number};
+  private videoStalls = 0;
+  private lastRecovery = 0;
   readonly gamepad: XboxGamepadInput;
   private readonly cleanupChannels: () => void;
   private readonly diagnosticListeners: (() => void)[] = [];
@@ -331,6 +336,39 @@ export class XboxWebRtcController {
     else this.channels.control.send(message.slice().buffer as ArrayBuffer);
   }
 
+  // Linux Electron only: recover a decoder stalled while packets still arrive.
+  // Do not alter SDP, ICE or Android's working playback path.
+  private watchLinuxVideo(): void {
+    if (this.videoWatch !== undefined || typeof window === "undefined" || !window.xjaus || !/Linux/i.test(navigator.userAgent)) return;
+    this.videoWatch = setInterval(() => {
+      if (this.closed || this.videoWatchBusy || document.hidden || this.peer.connectionState !== "connected") {
+        this.videoSample = undefined; this.videoStalls = 0; return;
+      }
+      this.videoWatchBusy = true;
+      void this.peer.getStats().then(report => {
+        if (this.closed) return;
+        let sample: {id:string; frames:number; bytes:number} | undefined;
+        report.forEach(s => {
+          if (s.type === "inbound-rtp" && (s.kind === "video" || s.mediaType === "video") && !s.isRemote &&
+              Number.isFinite(s.framesDecoded) && Number.isFinite(s.bytesReceived)) {
+            sample = {id:s.id, frames:s.framesDecoded, bytes:s.bytesReceived};
+          }
+        });
+        const before = this.videoSample;
+        this.videoSample = sample;
+        if (!before || !sample || before.id !== sample.id || sample.frames !== before.frames || sample.bytes <= before.bytes) {
+          this.videoStalls = 0; return;
+        }
+        this.videoStalls++;
+        const now = performance.now();
+        if (this.videoStalls >= 2 && now - this.lastRecovery >= 5000 && this.channels.control.readyState === "open") {
+          this.lastRecovery = now; this.videoStalls = 0;
+          void requestVideoKeyframe(this).catch(() => undefined);
+        }
+      }).catch(() => { this.videoSample = undefined; this.videoStalls = 0; }).finally(() => { this.videoWatchBusy = false; });
+    }, 1000);
+  }
+
   attachVideoElement(video: HTMLVideoElement): void {
     this.playback?.close();
     this.playback = new GamePlayback(video, typeof window === "undefined" ? new EventTarget() : window, this.options?.audioGain ?? 1);
@@ -340,6 +378,7 @@ export class XboxWebRtcController {
           this.videoTrack.removeEventListener("ended", this.videoTrackEnded);
         }
         this.videoTrack = track;
+        this.watchLinuxVideo();
         const ended = () => {
           // A media track can end while ICE and the data channels still look
           // connected. Route that failure through the normal session cleanup.
@@ -355,6 +394,8 @@ export class XboxWebRtcController {
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    if (this.videoWatch !== undefined) clearInterval(this.videoWatch);
+    this.videoWatch = undefined;
     this.diagnosticListeners.splice(0).forEach(remove => remove());
     if (this.videoTrack && this.videoTrackEnded) {
       this.videoTrack.removeEventListener("ended", this.videoTrackEnded);

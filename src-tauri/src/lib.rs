@@ -15,6 +15,7 @@ macro_rules! production_or_tauri {
     ($($item:item)*) => { $($item)* };
 }
 
+mod remembered_session;
 mod account_scope;
 mod auth;
 mod auth_gate;
@@ -133,7 +134,7 @@ fn auth_status_after(state: &State<'_, AppState>) -> Status {
             .and_then(|tokens| tokens.as_ref())
             .and_then(|t| account_scope::catalog_account_scope(&t.web_token)),
         account: "Xbox account".into(),
-        storage: "memory (session only)".into(),
+        storage: remembered_session::storage().into(),
     }
 }
 fn token_text(value: &Value, key: &str) -> Result<String, String> {
@@ -304,6 +305,7 @@ fn admit_logout(state: &AppState) -> Result<Option<String>, String> {
         .and(pending_result)
         .and(stream_result)
         .and(owner_result)?;
+    remembered_session::clear()?;
     Ok(scope)
 }
 
@@ -395,18 +397,15 @@ async fn poll_login(attempt_id: String, state: State<'_, AppState>) -> Result<St
             match completion {
                 Ok(tokens) => {
                     let saved = state.auth_gate.commit(epoch, || {
-                        let saved = vault::login(&tokens, vault_generation);
-                        saved.as_ref().map_err(|e| e.clone())?;
+                        vault::login(&tokens, vault_generation)?;
+                        let saved = remembered_session::save(&tokens);
                         *state.tokens.lock().map_err(|_| state_error())? = Some(tokens);
                         *state.pending.lock().map_err(|_| state_error())? = None;
                         Ok(saved)
                     })?;
                     let storage = match saved {
-                        Ok(()) => "memory",
-                        Err(error) if error.contains("fallback passphrase required") => "passphrase-required",
-                        Err(_) => return Err(
-                            "Authentication succeeded, but secure storage failed; tokens remain only in memory".into(),
-                        ),
+                        Ok(()) => "secure",
+                        Err(_) => "memory",
                     };
                     Ok(Status {
                         authenticated: true,
@@ -474,8 +473,35 @@ fn persist_session(_state: State<'_, AppState>) -> Result<Status, String> {
 }
 
 #[tauri::command]
-fn load_session(_state: State<'_, AppState>) -> Result<Status, String> {
-    Err("Session restoration is disabled; sign in again".into())
+async fn load_session(state: State<'_, AppState>) -> Result<Status, String> {
+    let epoch = state.auth_gate.capture()?;
+    if state.tokens.lock().map_err(|_| state_error())?.is_some() {
+        return auth_status(state);
+    }
+    let Some(seed) = state.auth_gate.commit(epoch, remembered_session::load)? else {
+        return auth_status(state);
+    };
+    let mut changes = state.auth_gate.subscribe();
+    let refreshed = tokio::select! {
+        biased;
+        _ = state.auth_gate.invalidated(&mut changes, epoch) => return Err(auth_gate::INVALIDATED.into()),
+        result = tokio::time::timeout(Duration::from_secs(60), auth::refresh_bundle(&state.client, &seed)) => {
+            match result {
+                Ok(Ok(bundle)) => bundle,
+                Ok(Err(auth::AuthError::OAuth(code))) if code == "invalid_grant" || code == "interaction_required" => {
+                    state.auth_gate.commit(epoch, remembered_session::clear)?;
+                    return auth_status(state);
+                }
+                _ => return Err("Could not restore Microsoft session; try again when online".into()),
+            }
+        }
+    };
+    state.auth_gate.commit(epoch, || {
+        let _ = remembered_session::save(&refreshed);
+        *state.tokens.lock().map_err(|_| state_error())? = Some(refreshed);
+        Ok(())
+    })?;
+    auth_status(state)
 }
 
 #[tauri::command]
@@ -490,7 +516,7 @@ fn auth_status(state: State<'_, AppState>) -> Result<Status, String> {
             .as_ref()
             .and_then(|t| account_scope::catalog_account_scope(&t.web_token)),
         account: if authenticated { "Xbox account" } else { "" }.into(),
-        storage: "memory (session only)".into(),
+        storage: remembered_session::storage().into(),
     })
 }
 
@@ -506,6 +532,7 @@ async fn refresh_session(state: State<'_, AppState>) -> Result<Status, String> {
     };
     state.auth_gate.commit(epoch, || {
         vault::save_if_generation(&refreshed, &original, vault_generation)?;
+        let _ = remembered_session::save(&refreshed);
         *state.tokens.lock().map_err(|_| state_error())? = Some(refreshed);
         Ok(())
     })?;

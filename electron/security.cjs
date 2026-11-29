@@ -1,7 +1,7 @@
 const { fileURLToPath } = require('node:url');
 const path = require('node:path');
 const commands = new Set([
-  'app_exit', 'auth_status', 'begin_login_window', 'poll_login', 'cancel_login',
+  'app_exit', 'auth_status', 'load_session', 'begin_login_window', 'poll_login', 'cancel_login',
   'refresh_session', 'logout', 'xbox_profile', 'load_settings', 'save_settings', 'wake_console', 'list_consoles_smartglass', 'list_streaming_servers',
   'list_cloud_titles', 'catalog_products', 'start_stream', 'provision_stream',
   'submit_stream_offer', 'poll_stream_answer', 'exchange_stream_ice', 'stream_keepalive', 'stop_stream', 'begin_connection', 'cancel_connection',
