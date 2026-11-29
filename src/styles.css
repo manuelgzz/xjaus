@@ -21,6 +21,7 @@ html:not(.i18n-ready) body { visibility: hidden; }
   --text-faint: #6b665e;
   --ok: #9ee37d;
   --err: #ff6b6b;
+  --touch-target-min: 44px;
   font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   color: var(--text);
   background: var(--bg);
@@ -931,3 +932,18 @@ html[data-system-theme='light'] .setting-row { border-color: rgba(30, 28, 20, .1
 html[data-system-theme='light'] .switch { background: #c2beb3; }
 html[data-system-theme='light'] .switch::after { background: #fff; }
 html[data-system-theme='light'] .switch:checked::after { background: #211f1a; }
+
+
+/* One touch-friendly control scale shared by Android and touch-enabled desktops. */
+@media (pointer: coarse) {
+  :is(button, select, summary, [role="button"], .tab, .filter-pill, .settings-nav-item, .window-mode-toggle) {
+    min-height: var(--touch-target-min);
+    touch-action: manipulation;
+  }
+  .stream-menu button { min-height: 48px; }
+}
+
+/* Use the dynamic viewport on mobile so browser/system bars do not hide controls. */
+@supports (min-height: 100dvh) {
+  .screen, .app-shell { min-height: 100dvh; }
+}
