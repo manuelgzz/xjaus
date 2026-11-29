@@ -620,6 +620,7 @@ pub struct SessionClient {
     test_journal_root: Option<std::path::PathBuf>,
     account_scope: Option<String>,
     journal_lock: Option<std::fs::File>,
+    delete_accepted_at: std::sync::OnceLock<std::time::Instant>,
 }
 impl SessionClient {
     tauri_only! {
@@ -651,6 +652,7 @@ impl SessionClient {
             home_target: None,
             account_scope: None,
             journal_lock: None,
+            delete_accepted_at: std::sync::OnceLock::new(),
             #[cfg(test)]
             test_journal_root: None,
         }
@@ -740,6 +742,9 @@ impl SessionClient {
             .transpose()?
             .unwrap_or(url);
         let deleting = method == reqwest::Method::DELETE;
+        if deleting && self.delete_accepted_at.get().is_some() {
+            return self.confirm_accepted_delete(&url).await;
+        }
         let mut request = self
             .client
             .request(method, &url)
@@ -764,32 +769,10 @@ impl SessionClient {
             .map_err(|_| "Xbox streaming request failed".to_owned())?;
         let status = response.status();
         if deleting && status == reqwest::StatusCode::ACCEPTED {
-            // 202 acknowledges asynchronous deletion, not completion. Verify
-            // only the exact owned session; never enumerate other sessions.
-            let state_url = format!("{url}/state");
-            for attempt in 0..3 {
-                if attempt > 0 {
-                    tokio::time::sleep(Duration::from_millis(200)).await;
-                }
-                let probe = self.client.get(&state_url)
-                    .bearer_auth(self.token.as_str())
-                    .header("Accept-Language", session_accept_language(&self.profile.locale))
-                    .timeout(Duration::from_millis(500))
-                    .send().await;
-                let Ok(probe) = probe else { continue };
-                match probe.status() {
-                    reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::GONE => return Ok(None),
-                    reqwest::StatusCode::OK => {
-                        if let Ok(value) = probe.json::<Value>().await {
-                            if matches!(value.get("state").and_then(Value::as_str), Some("Stopped" | "Disconnected")) {
-                                return Ok(None);
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            return Err("Xbox streaming DELETE HTTP 202: completion unconfirmed".into());
+            // Remember acceptance even if an outer timeout cancels the probe.
+            // Retrying DELETE can restart the server's asynchronous teardown.
+            let _ = self.delete_accepted_at.set(std::time::Instant::now());
+            return self.confirm_accepted_delete(&url).await;
         }
         if deleting
             && matches!(
@@ -807,10 +790,55 @@ impl SessionClient {
         })?;
         parse_response(status, &path, &text)
     }
+    async fn confirm_accepted_delete(&self, url: &str) -> Result<Option<Value>, String> {
+        if self.probe_deleted(url).await { Ok(None) }
+        else { Err("Xbox streaming DELETE HTTP 202: completion unconfirmed".into()) }
+    }
+
+    async fn probe_deleted(&self, url: &str) -> bool {
+        let state_url = format!("{url}/state");
+        for attempt in 0..3 {
+            if attempt > 0 {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            let probe = self.client.get(&state_url)
+                .bearer_auth(self.token.as_str())
+                .header("Accept-Language", session_accept_language(&self.profile.locale))
+                .timeout(Duration::from_millis(500))
+                .send().await;
+            let Ok(probe) = probe else { continue };
+            match probe.status() {
+                reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::GONE => return true,
+                reqwest::StatusCode::OK => {
+                    if let Ok(value) = probe.json::<Value>().await {
+                        if matches!(value.get("state").and_then(Value::as_str), Some("Stopped" | "Disconnected")) {
+                            return true;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
+    sidecar_or_test! {
+        /// Home Remote Play has no cloud allocation/journal. After Xbox has
+        /// acknowledged the exact owned DELETE and a bounded grace period has
+        /// elapsed, allow a fresh /play to arbitrate the new Home connection.
+        /// This is NOT confirmation of deletion, and never applies to Cloud,
+        /// unacknowledged requests, or an unknown session owner.
+        pub fn home_handoff_after_accepted_delete(&self) -> bool {
+            self.kind == SessionKind::Home && self.machine.session_id.is_some()
+                && self.delete_accepted_at.get().is_some_and(|at| at.elapsed() >= Duration::from_secs(4))
+        }
+    }
+
     pub async fn start(&mut self, target: &str) -> Result<SessionSnapshot, String> {
         if self.machine.session_id.is_some() {
             return Err("session is already active; stop it before play".into());
         }
+        self.delete_accepted_at = std::sync::OnceLock::new();
         if self.account_scope.is_some() {
             self.journal_lock = Some(crate::session_journal::lock(&self.journal_root()?)?);
         }
@@ -1753,6 +1781,47 @@ mod tests {
                 assert!(requests[1..].iter().all(|r| r == "GET /v5/sessions/home/owned/state HTTP/1.1"));
             }
         });
+    }
+    #[test]
+    fn accepted_home_delete_is_reconciled_without_resending_delete() {
+        tauri::async_runtime::block_on(async {
+            use std::io::{Read, Write};
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let server = std::thread::spawn(move || {
+                let mut requests = Vec::new();
+                for status in ["202 Accepted", "202 Accepted", "202 Accepted", "202 Accepted", "404 Not Found"] {
+                    let (mut socket, _) = listener.accept().unwrap();
+                    socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                    let mut buf = [0; 8192];
+                    let count = socket.read(&mut buf).unwrap();
+                    requests.push(String::from_utf8_lossy(&buf[..count]).lines().next().unwrap().to_owned());
+                    write!(socket, "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+                }
+                requests
+            });
+            let mut client = SessionClient::new(Client::new(), "fixture.invalid".into(), "fixture".into(),
+                SessionKind::Home, DeviceProfile::default());
+            client.test_base_url = Some(base);
+            client.machine.started("owned".into()).unwrap();
+            assert!(client.stop().await.is_err());
+            assert!(!client.home_handoff_after_accepted_delete());
+            client.stop().await.unwrap();
+            assert!(client.snapshot().session_id.is_none());
+            let requests = server.join().unwrap();
+            assert_eq!(requests[0], "DELETE /v5/sessions/home/owned HTTP/1.1");
+            assert!(requests[1..].iter().all(|r| r == "GET /v5/sessions/home/owned/state HTTP/1.1"));
+        });
+    }
+    #[test]
+    fn home_handoff_requires_acknowledgement_and_never_applies_to_cloud() {
+        for kind in [SessionKind::Home, SessionKind::Cloud] {
+            let mut client = SessionClient::new(Client::new(), "fixture.invalid".into(), "fixture".into(), kind, DeviceProfile::default());
+            client.machine.started("owned".into()).unwrap();
+            assert!(!client.home_handoff_after_accepted_delete());
+            client.delete_accepted_at.set(std::time::Instant::now() - Duration::from_secs(5)).unwrap();
+            assert_eq!(client.home_handoff_after_accepted_delete(), kind == SessionKind::Home);
+        }
     }
     #[test]
     fn cleanup_deadline_retains_exact_owned_handle_for_safe_retry() {

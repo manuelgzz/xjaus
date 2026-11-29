@@ -19,5 +19,5 @@ run(process.execPath, [
   '-r', path.join(root, 'scripts/secure-appimage-preload.cjs'),
   '-r', path.join(root, 'scripts/fpm-desktop-mode-preload.cjs'),
   path.join(root, 'node_modules/electron-builder/cli.js'),
-  ...linuxBuilderArgs(),
+  ...linuxBuilderArgs({appImageOnly: true}),
 ]);

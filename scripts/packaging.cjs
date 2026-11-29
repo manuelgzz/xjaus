@@ -8,8 +8,8 @@ function artifactName(version, ext) {
   const arch = ext === 'deb' ? 'amd64' : 'x86_64';
   return `XJAUS-${version}-${ext === 'AppImage' ? '' : 'linux-'}${arch}.${ext}`;
 }
-function linuxBuilderArgs() {
-  return ['--linux', 'AppImage', 'rpm', 'deb', '--x64', '--publish', 'never',
+function linuxBuilderArgs({appImageOnly = false} = {}) {
+  return ['--linux', 'AppImage', ...(appImageOnly ? [] : ['rpm', 'deb']), '--x64', '--publish', 'never',
     '-c.directories.output=release/linux', '-c.appImage.artifactName=XJAUS-${version}-${arch}.${ext}',
     '-c.toolsets.appimage=1.0.3'];
 }

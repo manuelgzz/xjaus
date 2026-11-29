@@ -258,3 +258,9 @@ test('snapshot gate rejects the real RPM without the GLIBC_2.39 capability', {sk
   assert.equal(fs.existsSync(gate), false);
  } finally {fs.rmSync(out, {recursive:true, force:true});}
 });
+
+require('node:test').test('fork CI can build only AppImage', () => {
+  const args = linuxBuilderArgs({appImageOnly: true});
+  require('node:assert/strict').ok(args.includes('AppImage'));
+  require('node:assert/strict').ok(!args.includes('rpm') && !args.includes('deb'));
+});

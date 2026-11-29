@@ -152,8 +152,14 @@ impl CleanupTracker {
     /// Retry only exact session handles owned by this process. Failed DELETE
     /// attempts stay journal-locked and are retained for a later user retry.
     async fn retry_before_new_start(&self) -> Result<(), String> {
-        if self.pending.load(Ordering::SeqCst) != 0 {
-            return Err("SessionCleanupUncertain".into());
+        // Disconnect acknowledges local cancellation before remote cleanup.
+        // Let the existing owner finish, rather than rejecting the next play.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+        while self.pending.load(Ordering::SeqCst) != 0 {
+            if tokio::time::Instant::now() >= deadline {
+                return Err("SessionCleanupUncertain".into());
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
         if self.uncertain.load(Ordering::SeqCst) {
             return Err("SessionCleanupUncertain".into());
@@ -168,6 +174,13 @@ impl CleanupTracker {
                 tokio::time::timeout(Duration::from_secs(12), stream.stop()).await,
                 Ok(Ok(()))
             );
+            if !cleaned && stream.home_handoff_after_accepted_delete() {
+                // Xbox accepted deletion of our exact Home session; do not
+                // issue another DELETE after starting a replacement. The
+                // server may still reject /play if it has not finished.
+                eprintln!("XJAUS: Home DELETE acknowledged; allowing fresh play after grace (completion unconfirmed)");
+                continue;
+            }
             if !cleaned {
                 retryable.push(stream);
                 if let Ok(mut queue) = self.retryable.lock() {
@@ -1981,14 +1994,10 @@ mod tests {
             let cancellations = connection_cancel::ConnectionCancellation::default();
             cancellations.begin("new").unwrap();
             let args = json!({"attemptId":"new","args":{"kind":"home","target":"fixture"}});
-            assert_eq!(
-                backend
-                    .scoped_dispatch("start_stream", args.clone(), &cancellations)
-                    .await
-                    .unwrap_err(),
-                "SessionCleanupUncertain"
-            );
-            drop(ticket);
+            let release = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(250));
+                drop(ticket);
+            });
             assert_eq!(
                 backend
                     .scoped_dispatch("start_stream", args, &cancellations)
@@ -1996,6 +2005,7 @@ mod tests {
                     .unwrap_err(),
                 "Inicia sesión primero"
             );
+            release.join().unwrap();
         });
     }
 

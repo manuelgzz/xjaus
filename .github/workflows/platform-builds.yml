@@ -1,4 +1,4 @@
-name: Cross-platform package builds
+name: Linux AppImage build
 
 on:
   push:
@@ -19,7 +19,7 @@ concurrency:
 
 jobs:
   linux:
-    name: Linux x86_64 packages
+    name: Linux x86_64 AppImage
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -42,11 +42,8 @@ jobs:
             xjaus-linux-builder node scripts/build-linux-artifacts.cjs
       - uses: actions/upload-artifact@v4
         with:
-          name: xjaus-linux-x86_64
-          path: |
-            release/linux/*.AppImage
-            release/linux/*.rpm
-            release/linux/*.deb
+          name: xjaus-linux-x86_64-appimage
+          path: release/linux/*.AppImage
           if-no-files-found: error
           retention-days: 7
 
