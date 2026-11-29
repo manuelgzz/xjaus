@@ -139,14 +139,44 @@ impl KeepaliveGate {
 struct CleanupTracker {
     pending: std::sync::atomic::AtomicUsize,
     uncertain: AtomicBool,
+    retryable: std::sync::Mutex<Vec<SessionClient>>,
 }
 impl CleanupTracker {
     fn ticket(self: &Arc<Self>) -> CleanupTicket {
         self.pending.fetch_add(1, Ordering::SeqCst);
         CleanupTicket(self.clone())
     }
-    fn blocked(&self) -> bool {
-        self.uncertain.load(Ordering::SeqCst) || self.pending.load(Ordering::SeqCst) != 0
+
+    /// Retry only exact session handles owned by this process. Failed DELETE
+    /// attempts stay journal-locked and are retained for a later user retry.
+    async fn retry_before_new_start(&self) -> Result<(), String> {
+        if self.pending.load(Ordering::SeqCst) != 0 {
+            return Err("SessionCleanupPending".into());
+        }
+        if self.uncertain.load(Ordering::SeqCst) {
+            return Err("SessionCleanupUncertain".into());
+        }
+        let mut retryable = {
+            let mut queue = self.retryable.lock()
+                .map_err(|_| "SessionCleanupUncertain".to_owned())?;
+            std::mem::take(&mut *queue)
+        };
+        while let Some(mut stream) = retryable.pop() {
+            let cleaned = matches!(
+                tokio::time::timeout(Duration::from_secs(12), stream.stop()).await,
+                Ok(Ok(()))
+            );
+            if !cleaned {
+                retryable.push(stream);
+                if let Ok(mut queue) = self.retryable.lock() {
+                    queue.extend(retryable);
+                } else {
+                    self.uncertain.store(true, Ordering::SeqCst);
+                }
+                return Err("SessionCleanupUncertain".into());
+            }
+        }
+        Ok(())
     }
 }
 struct CleanupTicket(Arc<CleanupTracker>);
@@ -281,8 +311,16 @@ fn cleanup_detached_stream_with_guards(
                 Err(_) => false,
             };
             if !cleaned {
-                worker_tracker.uncertain.store(true, Ordering::SeqCst);
-                eprintln!("XJAUS: owned session cleanup failed; outcome uncertain");
+                match worker_tracker.retryable.lock() {
+                    Ok(mut queue) => {
+                        queue.push(stream);
+                        eprintln!("XJAUS: owned session cleanup deferred; retained for retry");
+                    }
+                    Err(_) => {
+                        worker_tracker.uncertain.store(true, Ordering::SeqCst);
+                        eprintln!("XJAUS: owned session cleanup could not be retained; outcome uncertain");
+                    }
+                }
             }
         })
         .is_err()
@@ -369,8 +407,8 @@ impl Backend {
         args: Value,
         cancellations: &connection_cancel::ConnectionCancellation,
     ) -> Result<Value, String> {
-        if cmd == "start_stream" && self.cleanup.blocked() {
-            return Err("SessionCleanupUncertain".into());
+        if cmd == "start_stream" {
+            self.cleanup.retry_before_new_start().await?;
         }
         if let Some(epoch) = args.get("__xjausRequestEpoch").and_then(Value::as_u64) {
             self.auth_gate.commit(epoch, || Ok(()))?;
@@ -1627,6 +1665,14 @@ fn drain_owned_cleanup(
             guard
         });
         cleanup_detached_stream_guarded(stream, guard, &backend.cleanup);
+    }
+    match backend.cleanup.retryable.lock() {
+        Ok(mut queue) => {
+            for stream in std::mem::take(&mut *queue) {
+                cleanup_detached_stream_guarded(stream, None, &backend.cleanup);
+            }
+        }
+        Err(_) => backend.cleanup.uncertain.store(true, Ordering::SeqCst),
     }
     let deadline = std::time::Instant::now() + budget;
     while backend.cleanup.pending.load(Ordering::SeqCst) != 0 {
