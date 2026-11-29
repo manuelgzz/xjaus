@@ -761,7 +761,13 @@ async function startGame(kind: "home" | "cloud", target: string, name: string, a
     if (!active()) return;
     const stoppedGeneration = connectionGeneration + 1;
     await stopGame();
-    if (connectionGeneration === stoppedGeneration) notice(() => t('connectionFailed',{name:name,error:errorText(error)}));
+    if (connectionGeneration === stoppedGeneration) {
+      const detail = errorText(error);
+      const reason = detail.includes('SessionCleanupPending') ? t('sessionCleanupPending')
+        : detail.includes('SessionCleanupUncertain') ? t('sessionCleanupUncertain')
+        : detail;
+      notice(() => t('connectionFailed', { name, error: reason }));
+    }
   } finally { if (active()) starting = false; }
 }
 
