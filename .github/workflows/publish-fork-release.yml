@@ -1,0 +1,108 @@
+name: Publish XJAUS fork v1.2.4-fork.1
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/publish-fork-release.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: publish-fork-v1.2.4-fork.1
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'manuelgzz/xjaus' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: manuelgzz/xjaus
+      SOURCE_SHA: 2aa8ea9061b3144657212f7682185072bf87d10a
+      RELEASE_TAG: v1.2.4-fork.1
+      WORK_BRANCH: codex/xjaus-stability-android-mobile-ui
+    steps:
+      - name: Verify tested commit and download successful builds
+        shell: bash
+        run: |
+          set -euo pipefail
+          status="$(gh api "repos/$GH_REPO/compare/$SOURCE_SHA...main" --jq .status)"
+          [[ "$status" == "ahead" || "$status" == "identical" ]]
+          mkdir -p packages/linux packages/android packages/windows assets
+          fetch_build() {
+            local run="$1" artifact="$2" dir="$3"
+            gh api "repos/$GH_REPO/actions/runs/$run" | jq -e --arg sha "$SOURCE_SHA" '.head_sha == $sha and .status == "completed" and .conclusion == "success"' >/dev/null
+            gh run download "$run" --repo "$GH_REPO" --name "$artifact" --dir "$dir"
+          }
+          fetch_build 46313996365 xjaus-linux-x86_64-appimage packages/linux
+          fetch_build 46313996372 xjaus-android-arm64-debug-apk packages/android
+          fetch_build 46313996390 xjaus-windows-x64-installers packages/windows
+          mapfile -d '' linux < <(find packages/linux -type f -name '*.AppImage' -print0)
+          mapfile -d '' android < <(find packages/android -type f -name '*.apk' -print0)
+          mapfile -d '' windows < <(find packages/windows -type f \( -name '*.exe' -o -name '*.msi' \) -print0)
+          [[ ${#linux[@]} -eq 1 && ${#android[@]} -ge 1 && ${#windows[@]} -ge 1 ]]
+          cp "${linux[0]}" assets/XJAUS-1.2.4-fork.1-linux-x86_64.AppImage
+          if [[ ${#android[@]} -eq 1 ]]; then
+            cp "${android[0]}" assets/XJAUS-1.2.4-fork.1-android-arm64-debug.apk
+          else
+            for f in "${android[@]}"; do cp "$f" "assets/XJAUS-1.2.4-fork.1-$(basename "$f")"; done
+          fi
+          for f in "${windows[@]}"; do
+            cp "$f" "assets/XJAUS-1.2.4-fork.1-windows-x64-setup.${f##*.}"
+          done
+          (cd assets && sha256sum * > SHA256SUMS)
+          cat > release-notes.md <<'EOF'
+          ## XJAUS — edición del fork
+
+          Versión basada en el commit `2aa8ea9061b3144657212f7682185072bf87d10a`, exclusiva de manuelgzz/xjaus.
+
+          - Inicio y almacenamiento privado en Android.
+          - Sesión de Microsoft persistente mediante almacenamiento protegido del sistema operativo.
+          - Recuperación de sesiones Xbox y manejo de DELETE HTTP 202.
+          - Reconexión Remote Play sin necesidad de reiniciar la aplicación en los casos de cierre aceptado.
+          - Recuperación de cuadros de video y ruta de audio simplificada en Linux.
+          - Linux: únicamente AppImage x86_64.
+          - Android: APK ARM64 de depuración; Windows: instalador x64.
+
+          Las tres compilaciones de GitHub Actions terminaron correctamente. Linux y Android fueron probados por el usuario; la ejecución de Windows no se ha confirmado en un dispositivo real. El almacenamiento persistente depende de la disponibilidad del almacén seguro del sistema.
+
+          Los binarios adjuntos corresponden a las compilaciones originales del commit indicado. No se publica ningún cambio en el repositorio upstream.
+          EOF
+      - name: Publish release with compiled assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "$RELEASE_TAG" --repo "$GH_REPO" --json isDraft >/dev/null 2>&1; then
+            actual="$(gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_TAG" --jq .object.sha)"
+            [[ "$actual" == "$SOURCE_SHA" ]]
+            if [[ "$(gh release view "$RELEASE_TAG" --repo "$GH_REPO" --json isDraft --jq .isDraft)" == "true" ]]; then
+              gh release upload "$RELEASE_TAG" assets/* --repo "$GH_REPO" --clobber
+              gh release edit "$RELEASE_TAG" --repo "$GH_REPO" --draft=false
+            fi
+          else
+            gh release create "$RELEASE_TAG" assets/* --repo "$GH_REPO" --target "$SOURCE_SHA" --title "XJAUS v1.2.4-fork.1" --notes-file release-notes.md --draft
+            gh release edit "$RELEASE_TAG" --repo "$GH_REPO" --draft=false
+          fi
+          actual="$(gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_TAG" --jq .object.sha)"
+          [[ "$actual" == "$SOURCE_SHA" ]]
+          gh release view "$RELEASE_TAG" --repo "$GH_REPO" --json isDraft,assets | jq -e '.isDraft == false and (.assets | length >= 4)' >/dev/null
+      - name: Close integrated work branch
+        shell: bash
+        run: |
+          set -euo pipefail
+          status="$(gh api "repos/$GH_REPO/compare/$SOURCE_SHA...main" --jq .status)"
+          [[ "$status" == "ahead" || "$status" == "identical" ]]
+          head="$(gh api "repos/$GH_REPO/git/ref/heads/$WORK_BRANCH" --jq .object.sha 2>/dev/null || true)"
+          if [[ "$head" == "$SOURCE_SHA" ]]; then
+            gh api --method DELETE "repos/$GH_REPO/git/refs/heads/$WORK_BRANCH"
+          elif [[ -n "$head" ]]; then
+            echo "::warning::Work branch changed after validation; preserving it."
+            exit 1
+          else
+            echo "Work branch already absent or unavailable; verify repository state."
+          fi
