@@ -79,7 +79,7 @@ function resetHaptic(actuator: Haptic): void {
 export class XboxGamepadInput {
   private timer?: ReturnType<typeof setInterval>;
   private primary?: number;
-  private padReader = new StreamPadReader();
+  private padReader = new StreamPadReader(() => this.onMenuToggle?.());
   private sequence = 0;
   readonly streamGestures = new StreamPadGestures(() => this.onMenuToggle?.(), () => this.onTelemetryToggle?.());
   onMenuToggle?: () => void;
@@ -98,6 +98,7 @@ export class XboxGamepadInput {
     private getPads: () => (Gamepad | null)[] = () => [...navigator.getGamepads()]) {}
   start(): void {
     if (this.timer !== undefined) return;
+    globalThis.window?.addEventListener('keydown', this.padReader.handleMenuKey);
     this.input.binaryType = 'arraybuffer';
     this.control.binaryType = 'arraybuffer';
     this.input.addEventListener('message', this.onRumble);
@@ -187,6 +188,7 @@ export class XboxGamepadInput {
   };
   stop(): void {
     this.primary = undefined;
+    globalThis.window?.removeEventListener('keydown', this.padReader.handleMenuKey);
     this.padReader.reset();
     this.guides.clear();
     this.streamGestures.reset();

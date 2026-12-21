@@ -50,3 +50,70 @@ it('ignores initial zero trigger samples independently and preserves half travel
   reader.reset();
   expect(read(0,0)).toEqual([0,0]);
 });
+
+it('distinguishes a View + Menu tap from a three-second hold on the ten-button wireless layout', () => {
+  vi.stubGlobal('navigator',{platform:'Linux x86_64'});
+  let now = 1000;
+  vi.stubGlobal('performance',{now:()=>now});
+  const menu = vi.fn();
+  const reader = new StreamPadReader(menu);
+  const buttons = Array.from({length:10},()=>({pressed:false,value:0}));
+  const raw = {index:2,connected:true,id:'1949:040a',mapping:'',buttons,axes:[0,0,-1,0,0,-1,0,0]} as unknown as Gamepad;
+  const read = () => reader.read([raw])[0].buttons.flatMap((b,i)=>b.pressed?[i]:[]);
+  buttons[6] = buttons[7] = {pressed:true,value:1};
+  expect(read()).toEqual([]);
+  now += 2999;
+  buttons[6] = {pressed:false,value:0};
+  expect(read()).toEqual([16]);
+  now += 150;
+  expect(read()).toEqual([]);
+  buttons[7] = {pressed:false,value:0};
+  expect(read()).toEqual([]);
+  expect(menu).not.toHaveBeenCalled();
+  buttons[6] = buttons[7] = {pressed:true,value:1};
+  expect(read()).toEqual([]);
+  now += 2999;
+  expect(read()).toEqual([]);
+  expect(menu).not.toHaveBeenCalled();
+  now++;
+  expect(read()).toEqual([]);
+  expect(menu).toHaveBeenCalledOnce();
+  now += 3000;
+  expect(read()).toEqual([]);
+  buttons[6] = buttons[7] = {pressed:false,value:0};
+  expect(read()).toEqual([]);
+  expect(menu).toHaveBeenCalledOnce();
+  const key = {key:'ContextMenu',preventDefault:vi.fn()} as unknown as KeyboardEvent;
+  reader.handleMenuKey(key);
+  expect(read()).toEqual([16]);
+  now += 150;
+  expect(read()).toEqual([]);
+  buttons[7] = {pressed:true,value:1};
+  expect(read()).toEqual([9]);
+});
+
+it('handles Android standard pads independently and cancels disconnected holds', () => {
+  vi.stubGlobal('navigator',{userAgent:'Android 15',platform:''});
+  let now = 0;
+  vi.stubGlobal('performance',{now:()=>now});
+  const menu = vi.fn(), reader = new StreamPadReader(menu);
+  const pad = (index:number, down:boolean) => Object.create({
+    index,id:'Wireless controller',connected:true,mapping:'standard',axes:[0,0,0,0],
+    buttons:Array.from({length:17},(_,i)=>({pressed:down && (i===8 || i===9),value:down && (i===8 || i===9)?1:0}))
+  }) as Gamepad;
+  const first = reader.read([pad(1,true),pad(2,true)]);
+  expect(first[0].buttons[8].pressed).toBe(false);
+  expect(first[1].index).toBe(2);
+  now = 200;
+  const tap = reader.read([pad(1,true),pad(2,false)]);
+  expect(tap[1].buttons[16].pressed).toBe(true);
+  expect(primaryIndex(tap,undefined)).toBe(2);
+  now = 3000;
+  const held = reader.read([pad(1,true),pad(2,false)]);
+  expect(menu).toHaveBeenCalledOnce();
+  expect(held[0].buttons[16].pressed).toBe(false);
+  reader.read([null]);
+  now += 4000;
+  expect(reader.read([pad(1,false)])[0].buttons[16].pressed).toBe(false);
+  expect(menu).toHaveBeenCalledOnce();
+});
