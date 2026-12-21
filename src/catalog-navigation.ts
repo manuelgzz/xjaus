@@ -1,3 +1,4 @@
+import { normalizePad } from './linux-gamepad';
 import { ShoulderTabs, focusGamepad } from './ten-foot';
 export class CatalogPadEdges {
   private previous: Set<number> | undefined;
@@ -155,8 +156,9 @@ export function createCatalogNavigation(_search: HTMLInputElement, _grid: HTMLEl
     frame = undefined;
     if (disposed || !enabled() || document.hidden) { stop(); return; }
     const connected = new Set<number>();
-    for (const pad of navigator.getGamepads?.() ?? []) {
-      if (!pad?.connected || pad.mapping !== 'standard') continue;
+    for (const raw of navigator.getGamepads?.() ?? []) {
+      const pad = normalizePad(raw);
+      if (!pad) continue;
       if (pad.buttons.some(button=>button.pressed) || pad.axes.some(axis=>Math.abs(axis)>.25)) modality='gamepad';
       connected.add(pad.index);
       let state = pads.get(pad.index);
@@ -179,7 +181,7 @@ export function createCatalogNavigation(_search: HTMLInputElement, _grid: HTMLEl
     for (const index of pads.keys()) if (!connected.has(index)) pads.delete(index);
     if (!disposed && enabled() && !document.hidden && connected.size) frame=requestAnimationFrame(poll);
   }
-  function hasPad(){try{return Array.from(navigator.getGamepads?.()??[]).some(p=>p?.connected && p.mapping==='standard');}catch{return false;}}
+  function hasPad(){try{return Array.from(navigator.getGamepads?.()??[]).some(normalizePad);}catch{return false;}}
   function sync() {
     invalidate();
     if (disposed || !enabled() || document.hidden || !hasPad()) stop();

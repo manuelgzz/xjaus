@@ -1,3 +1,4 @@
+import { normalizePad } from './linux-gamepad';
 import { createLoginCode } from './login-code';
 import { bindSystemColorScheme } from './system-theme';
 import { createDeviceLoginFlow, isAllowedMicrosoftVerificationUri, type DeviceLoginState } from './device-login-flow';
@@ -150,12 +151,13 @@ let featuredDialog: HTMLDialogElement | undefined;
 let featuredPadFrame: number | undefined;
 let featuredPadButtons = new Set<number>();
 function snapshotFeaturedPadButtons(): Set<number> {
-  return new Set(Array.from(navigator.getGamepads?.() ?? []).flatMap(pad => pad?.connected && pad.mapping==='standard' ? pad.buttons.flatMap((button,index)=>button.pressed?[index]:[]) : []));
+  return new Set(Array.from(navigator.getGamepads?.() ?? []).map(normalizePad).flatMap(pad => pad ? pad.buttons.flatMap((button,index)=>button.pressed?[index]:[]) : []));
 }
 function pollFeaturedDialog() {
   if (!featuredDialog?.open) { featuredPadFrame=undefined; return; }
-  for (const pad of navigator.getGamepads?.() ?? []) {
-    if (!pad?.connected || pad.mapping!=='standard') continue;
+  for (const raw of navigator.getGamepads?.() ?? []) {
+    const pad = normalizePad(raw);
+    if (!pad) continue;
     const pressed=new Set(pad.buttons.flatMap((button,index)=>button.pressed?[index]:[]));
     const edge=(button:number)=>pressed.has(button)&&!featuredPadButtons.has(button);
     const items=[...featuredDialog.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')];

@@ -1,3 +1,4 @@
+import { StreamPadReader, primaryIndex, swapSlot } from './linux-gamepad';
 /** Local stream shortcuts, independent of game wire encoding. */
 export class StreamPadGestures {
   private guide = new Map<number, {since:number; fired:boolean}>();
@@ -77,6 +78,8 @@ function resetHaptic(actuator: Haptic): void {
 }
 export class XboxGamepadInput {
   private timer?: ReturnType<typeof setInterval>;
+  private primary?: number;
+  private padReader = new StreamPadReader();
   private sequence = 0;
   readonly streamGestures = new StreamPadGestures(() => this.onMenuToggle?.(), () => this.onTelemetryToggle?.());
   onMenuToggle?: () => void;
@@ -105,7 +108,7 @@ export class XboxGamepadInput {
     this.poll();
   }
   poll(): void {
-    const pads = this.getPads().filter((pad): pad is Gamepad => !!pad?.connected && pad.mapping === 'standard' && pad.index < 4);
+    const pads = this.padReader.read(this.getPads());
     this.streamGestures.poll(pads);
     if (this.modal) this.onModalPoll?.(pads);
     if (!this.modal && this.releaseLatch && pads.every(p => p.buttons.every(b => !b.pressed && b.value <= .1) && p.axes.every(a => Math.abs(a) < .2))) this.releaseLatch=false;
@@ -113,8 +116,14 @@ export class XboxGamepadInput {
     if([...guides].some(index=>!this.guides.has(index)))this.onGuidePress?.();
     this.guides=guides;
     if (this.input.readyState !== 'open' || this.control.readyState !== 'open' || this.input.bufferedAmount > 65536) return;
-    const present = new Set(pads.map(p => p.index));
-    for (const [index, actuator] of this.actuators) if (!present.has(index)) {
+    const primary = primaryIndex(pads, this.primary);
+    const changed = primary !== this.primary;
+    this.primary = primary;
+    this.stats.connected = pads.length;
+    const slots = pads.map(p => ({index:swapSlot(p.index, primary), axes:p.axes, buttons:p.buttons} as Gamepad))
+      .filter(p => p.index < 4).sort((a,b) => a.index - b.index);
+    const present = new Set(slots.map(p => p.index));
+    for (const [index, actuator] of this.actuators) if (changed || !present.has(index)) {
       const timer = this.repeats.get(index); if (timer !== undefined) clearTimeout(timer);
       this.repeats.delete(index);
       resetHaptic(actuator);
@@ -126,14 +135,13 @@ export class XboxGamepadInput {
       const timer = this.repeats.get(index); if (timer !== undefined) clearTimeout(timer);
       this.repeats.delete(index);
     }
-    for (const pad of pads) if (!this.registered.has(pad.index)) {
+    for (const pad of slots) if (!this.registered.has(pad.index)) {
       this.control.send(JSON.stringify({message:'gamepadChanged', gamepadIndex:pad.index, wasAdded:true}));
       this.registered.add(pad.index);
     }
-    this.stats.connected = pads.length;
     // Keep slot zero neutral after disconnection to release held buttons.
-    if (!present.has(0)) pads.unshift({ index:0, axes:[], buttons:[] } as unknown as Gamepad);
-    const wirePads = this.modal || this.releaseLatch ? pads.map(p => ({index:p.index,axes:[],buttons:[]} as unknown as Gamepad)) : pads;
+    if (!present.has(0)) slots.unshift({ index:0, axes:[], buttons:[] } as unknown as Gamepad);
+    const wirePads = this.modal || this.releaseLatch ? slots.map(p => ({index:p.index,axes:[],buttons:[]} as unknown as Gamepad)) : slots;
     this.input.send(serializeGamepads(wirePads, ++this.sequence));
     this.stats.packets++;
     this.stats.lastSequence = this.sequence >>> 0;
@@ -144,7 +152,7 @@ export class XboxGamepadInput {
     const rumble = parseRumble(event.data);
     if (!rumble) return;
     this.stats.rumblePackets++;
-    const pad = this.getPads().find(p => p?.index === rumble.index && p.connected);
+    const pad = this.getPads().find(p => p?.index === swapSlot(rumble.index, this.primary) && p.connected);
     const actuator: Haptic | undefined = pad?.vibrationActuator ??
       (pad as unknown as {hapticActuators?: Haptic[]})?.hapticActuators?.[0];
     if (!actuator || (!actuator.playEffect && !actuator.pulse)) { this.stats.hapticUnavailable++; return; }
@@ -178,6 +186,8 @@ export class XboxGamepadInput {
     play();
   };
   stop(): void {
+    this.primary = undefined;
+    this.padReader.reset();
     this.guides.clear();
     this.streamGestures.reset();
     this.modal=false; this.releaseLatch=false;
